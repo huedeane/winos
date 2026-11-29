@@ -1,0 +1,221 @@
+#Requires -Version 5.1
+<#
+.SYNOPSIS
+    winos installer: applies the config in this repo to the current Windows user.
+
+.USAGE
+    powershell -ExecutionPolicy Bypass -File "$HOME\.config\winos\install.ps1"
+
+    Safe to re-run: each step skips work that is already done.
+    No admin rights needed (fonts and env vars are installed per-user).
+    Every run writes a log to winos\logs\install-<date>-<time>.log.
+    A failing step is logged and the remaining steps still run.
+#>
+
+$ErrorActionPreference = 'Stop'
+$ProgressPreference    = 'SilentlyContinue'   # makes Invoke-WebRequest much faster on PS 5.1
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+
+$Root = $PSScriptRoot
+
+# ---------------------------------------------------------------------------
+# Logging
+# ---------------------------------------------------------------------------
+
+$LogDir  = Join-Path $Root 'logs'
+New-Item -ItemType Directory -Force $LogDir | Out-Null
+$LogFile = Join-Path $LogDir ("install-{0}.log" -f (Get-Date -Format 'yyyyMMdd-HHmmss'))
+Start-Transcript -Path $LogFile | Out-Null
+
+$Results = New-Object System.Collections.Generic.List[object]
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+# Runs one step; on failure logs the error and carries on with the next step.
+function Invoke-Step([string]$Name, [scriptblock]$Body) {
+    Write-Host ''
+    Write-Host "==> $Name" -ForegroundColor Cyan
+    try {
+        & $Body
+        $Results.Add([pscustomobject]@{ Step = $Name; Status = 'OK'; Error = '' })
+    } catch {
+        # ErrorDetails holds the readable text for cmdlet errors ("Security error." alone isn't useful).
+        $msg = if ($_.ErrorDetails -and $_.ErrorDetails.Message) { $_.ErrorDetails.Message } else { $_.Exception.Message }
+        Write-Host "    FAILED: $msg" -ForegroundColor Red
+        Write-Host "    at: $($_.InvocationInfo.PositionMessage)"
+        $Results.Add([pscustomobject]@{ Step = $Name; Status = 'FAILED'; Error = $msg })
+    }
+}
+
+function Install-WingetPackage([string]$Id) {
+    if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
+        throw "winget not found. Install 'App Installer' from the Microsoft Store, then re-run."
+    }
+
+    winget list --id $Id --exact --accept-source-agreements | Out-Null
+    if ($LASTEXITCODE -eq 0) {
+        Write-Host "    $Id already installed"
+        return
+    }
+
+    Write-Host "    Installing $Id ..."
+    # Piped through Out-Host so winget's output lands in the transcript log.
+    winget install --id $Id --exact --silent --accept-package-agreements --accept-source-agreements | Out-Host
+    if ($LASTEXITCODE -ne 0) {
+        throw "winget failed to install $Id (exit code $LASTEXITCODE)"
+    }
+    Write-Host "    Installed $Id"
+}
+
+# Downloads a Nerd Font release zip and installs its font files for the current user.
+# $Name is the archive name from https://github.com/ryanoasis/nerd-fonts/releases
+# Files that already exist are left alone (Windows locks fonts that are in use).
+function Install-NerdFont([string]$Name) {
+    $fontDir = Join-Path $env:LOCALAPPDATA 'Microsoft\Windows\Fonts'
+    $regPath = 'HKCU:\Software\Microsoft\Windows NT\CurrentVersion\Fonts'
+
+    # The "Nerd Font Mono" variant is the one wezterm.lua uses.
+    if (Get-ChildItem $fontDir -Filter "${Name}NerdFontMono-Regular.*" -ErrorAction SilentlyContinue) {
+        Write-Host "    $Name Nerd Font Mono already installed"
+        return
+    }
+
+    $url = "https://github.com/ryanoasis/nerd-fonts/releases/latest/download/$Name.zip"
+    $tmp = Join-Path $env:TEMP "winos-font-$Name-$([guid]::NewGuid())"
+    New-Item -ItemType Directory -Force $tmp | Out-Null
+
+    try {
+        Write-Host "    Downloading $url"
+        $zip = Join-Path $tmp "$Name.zip"
+        Invoke-WebRequest -Uri $url -OutFile $zip -UseBasicParsing
+        Expand-Archive -Path $zip -DestinationPath $tmp -Force
+
+        New-Item -ItemType Directory -Force $fontDir | Out-Null
+        if (-not (Test-Path $regPath)) { New-Item -Path $regPath -Force | Out-Null }
+
+        foreach ($font in Get-ChildItem $tmp -Recurse -Include *.ttf, *.otf) {
+            $dest = Join-Path $fontDir $font.Name
+            if (Test-Path $dest) {
+                Write-Host "    $($font.Name) already present, skipped"
+                continue
+            }
+            Copy-Item $font.FullName $dest
+            $kind = if ($font.Extension -eq '.otf') { 'OpenType' } else { 'TrueType' }
+            Set-ItemProperty -Path $regPath -Name "$($font.BaseName) ($kind)" -Value $dest
+            Write-Host "    Installed $($font.Name)"
+        }
+    }
+    finally {
+        Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+function Set-UserEnv([string]$Name, [string]$Value) {
+    [Environment]::SetEnvironmentVariable($Name, $Value, 'User')
+    Set-Item -Path "Env:$Name" -Value $Value
+    Write-Host "    $Name -> $Value"
+}
+
+# ---------------------------------------------------------------------------
+# Steps
+# ---------------------------------------------------------------------------
+
+Write-Host "winos install  $(Get-Date)  (log: $LogFile)"
+
+Invoke-Step 'Fonts' {
+    Install-NerdFont 'ComicShannsMono'
+}
+
+Invoke-Step 'WezTerm' {
+    Install-WingetPackage 'wez.wezterm'
+    # Point WezTerm straight at the config in this repo; no symlink (and no admin) needed.
+    Set-UserEnv 'WEZTERM_CONFIG_FILE' (Join-Path $Root 'wezterm\wezterm.lua')
+}
+
+Invoke-Step 'psmux' {
+    # PowerShell 7 is psmux's recommended shell (it falls back to Windows PowerShell 5.1).
+    Install-WingetPackage 'Microsoft.PowerShell'
+    Install-WingetPackage 'marlocarlo.psmux'
+    # Used by the Prefix+g popup.
+    Install-WingetPackage 'StephanDilly.gitui'
+    Set-UserEnv 'PSMUX_CONFIG_FILE' (Join-Path $Root 'psmux\psmux.conf')
+}
+
+Invoke-Step 'Yazi' {
+    Install-WingetPackage 'sxyazi.yazi'
+    # Yazi needs file(1) for mime detection; on Windows it comes with Git for Windows.
+    Install-WingetPackage 'Git.Git'
+    # Used by keymap.toml: s (fd), S (ripgrep), z (fzf), Z (zoxide).
+    Install-WingetPackage 'sharkdp.fd'
+    Install-WingetPackage 'BurntSushi.ripgrep.MSVC'
+    Install-WingetPackage 'junegunn.fzf'
+    Install-WingetPackage 'ajeetdsouza.zoxide'
+
+    Set-UserEnv 'YAZI_CONFIG_HOME' (Join-Path $Root 'yazi')
+    $fileExe = Join-Path $env:ProgramFiles 'Git\usr\bin\file.exe'
+    if (-not (Test-Path $fileExe)) {
+        throw "file.exe not found at $fileExe; set YAZI_FILE_ONE manually."
+    }
+    Set-UserEnv 'YAZI_FILE_ONE' $fileExe
+}
+
+Invoke-Step 'PowerShell profile' {
+    # Windows PowerShell 5.1 blocks all scripts (including $PROFILE) by default.
+    # RemoteSigned for the current user lets local scripts run; no admin needed.
+    $policy = Get-ExecutionPolicy -Scope CurrentUser
+    if ($policy -in 'Undefined', 'Restricted', 'AllSigned') {
+        # This script runs with -ExecutionPolicy Bypass, which overrides CurrentUser for
+        # this process only. PowerShell still saves the new policy but throws a
+        # "setting is overridden by a more specific scope" error, so check the result
+        # instead of trusting the exception.
+        try {
+            Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy RemoteSigned -Force
+        } catch [System.Security.SecurityException] { }
+        $now = Get-ExecutionPolicy -Scope CurrentUser
+        if ($now -ne 'RemoteSigned') {
+            throw "Could not set CurrentUser execution policy (still $now)"
+        }
+        Write-Host "    CurrentUser execution policy: $policy -> RemoteSigned"
+    } else {
+        Write-Host "    CurrentUser execution policy already $policy"
+    }
+
+    # Add a one-line stub to the 5.1 and 7 profiles that loads the repo's profile.
+    # Existing profile content is kept; the line is only appended if missing.
+    $profileSource = Join-Path $Root 'powershell\profile.ps1'
+    $stub = ". `"$profileSource`""
+    $docs = [Environment]::GetFolderPath('MyDocuments')
+    foreach ($profilePath in @(
+        (Join-Path $docs 'WindowsPowerShell\Microsoft.PowerShell_profile.ps1'),
+        (Join-Path $docs 'PowerShell\Microsoft.PowerShell_profile.ps1')
+    )) {
+        if ((Test-Path $profilePath) -and (Select-String -Path $profilePath -SimpleMatch $stub -Quiet)) {
+            Write-Host "    $profilePath already loads winos"
+            continue
+        }
+        New-Item -ItemType Directory -Force (Split-Path $profilePath) | Out-Null
+        Add-Content -Path $profilePath -Value $stub -Encoding UTF8
+        Write-Host "    $profilePath -> loads $profileSource"
+    }
+}
+
+# ---------------------------------------------------------------------------
+# Summary
+# ---------------------------------------------------------------------------
+
+Write-Host ''
+Write-Host '==> Summary' -ForegroundColor Cyan
+$Results | Format-Table -AutoSize -Wrap | Out-Host
+
+$failed = @($Results | Where-Object Status -eq 'FAILED')
+if ($failed.Count -gt 0) {
+    Write-Host "$($failed.Count) step(s) failed. Details are in the log:" -ForegroundColor Red
+} else {
+    Write-Host 'All steps OK. Restart WezTerm (or sign out and back in) to pick up the new PATH and env vars.' -ForegroundColor Green
+}
+Write-Host "    $LogFile"
+
+Stop-Transcript | Out-Null
+if ($failed.Count -gt 0) { exit 1 }
