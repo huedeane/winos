@@ -43,11 +43,10 @@ function global:winos-rebuild {
 }
 
 function global:winos-edit {
-    param([ValidateSet('install', 'wezterm', 'psmux', 'profile', 'yazi')][string]$Target = 'install')
+    param([ValidateSet('install', 'psmux', 'profile', 'yazi')][string]$Target = 'install')
 
     $files = @{
         install = 'install.ps1'
-        wezterm = 'wezterm\wezterm.lua'
         psmux   = 'psmux\psmux.conf'
         profile = 'powershell\profile.ps1'
         yazi    = 'yazi\yazi.toml'
@@ -74,7 +73,7 @@ function global:help {
     Write-Host ''
     Write-Host 'WinOS'
     Write-Host '  winos-rebuild --> re-run install.ps1'
-    Write-Host '  winos-edit [install|wezterm|psmux|profile|yazi] --> edit winos config'
+    Write-Host '  winos-edit [install|psmux|profile|yazi] --> edit winos config'
     Write-Host ''
     Write-Host 'Aliases'
     Write-Host '  f --> yazi file manager'

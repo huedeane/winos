@@ -118,7 +118,7 @@ function Install-NerdFont([string]$Name) {
     $fontDir = Join-Path $env:LOCALAPPDATA 'Microsoft\Windows\Fonts'
     $regPath = 'HKCU:\Software\Microsoft\Windows NT\CurrentVersion\Fonts'
 
-    # The "Nerd Font Mono" variant is the one wezterm.lua uses.
+    # The "Nerd Font Mono" variant is the one Windows Terminal uses (windows-terminal\settings.json).
     if (Get-ChildItem $fontDir -Filter "${Name}NerdFontMono-Regular.*" -ErrorAction SilentlyContinue) {
         Write-Host "    $Name Nerd Font Mono already installed"
         return
@@ -170,19 +170,32 @@ Invoke-Step 'Fonts' {
     Install-NerdFont 'ComicShannsMono'
 }
 
-Invoke-Step 'WezTerm' {
-    Install-WingetPackage 'wez.wezterm'
-    # Point WezTerm straight at the config in this repo; no symlink (and no admin) needed.
-    Set-UserEnv 'WEZTERM_CONFIG_FILE' (Join-Path $Root 'wezterm\wezterm.lua')
-}
-
 Invoke-Step 'psmux' {
-    # PowerShell 7 is psmux's recommended shell (it falls back to Windows PowerShell 5.1).
-    Install-WingetPackage 'Microsoft.PowerShell'
+    # PowerShell 7 is psmux's recommended shell (it falls back to Windows PowerShell 5.1),
+    # and Windows Terminal's default profile. Use the MSI build: the MSIX/Store build starts
+    # noticeably slower. winget may pick MSIX by default, so force --installer-type wix
+    # when the MSI's pwsh.exe isn't there yet.
+    if (Test-Path "$env:ProgramFiles\PowerShell\7\pwsh.exe") {
+        Install-WingetPackage 'Microsoft.PowerShell'
+    } else {
+        Write-Host '    Installing Microsoft.PowerShell (MSI) ...'
+        winget install --id Microsoft.PowerShell --exact --installer-type wix --force --silent --accept-package-agreements --accept-source-agreements | Out-Host
+        if ($LASTEXITCODE -ne 0) { throw "winget failed to install Microsoft.PowerShell MSI (exit code $LASTEXITCODE)" }
+    }
     Install-WingetPackage 'marlocarlo.psmux' -Process 'psmux' -Kill
     # Used by the Prefix+g popup.
     Install-WingetPackage 'StephanDilly.gitui'
     Set-UserEnv 'PSMUX_CONFIG_FILE' (Join-Path $Root 'psmux\psmux.conf')
+}
+
+Invoke-Step 'Windows Terminal' {
+    # Adds the PowerShell 7 profile (MSI pwsh, set as default) and the Catppuccin Frappe
+    # scheme/theme from windows-terminal\settings.json; the rest of the settings are kept.
+    $pwsh = Join-Path $env:ProgramFiles 'PowerShell\7\pwsh.exe'
+    if (-not (Test-Path $pwsh)) { throw "pwsh.exe not found at $pwsh" }
+    & $pwsh -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Root 'windows-terminal\apply.ps1') `
+        -Source (Join-Path $Root 'windows-terminal\settings.json') | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw "windows-terminal\apply.ps1 failed (exit code $LASTEXITCODE)" }
 }
 
 Invoke-Step 'Yazi' {
@@ -255,7 +268,7 @@ $failed = @($Results | Where-Object Status -eq 'FAILED')
 if ($failed.Count -gt 0) {
     Write-Host "$($failed.Count) step(s) failed. Details are in the log:" -ForegroundColor Red
 } else {
-    Write-Host 'All steps OK. Restart WezTerm (or sign out and back in) to pick up the new PATH and env vars.' -ForegroundColor Green
+    Write-Host 'All steps OK. Restart Windows Terminal (or sign out and back in) to pick up the new PATH and env vars.' -ForegroundColor Green
 }
 Write-Host "    $LogFile"
 
