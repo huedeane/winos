@@ -49,14 +49,56 @@ function Invoke-Step([string]$Name, [scriptblock]$Body) {
     }
 }
 
-function Install-WingetPackage([string]$Id) {
+# True if the current process runs under a $Name process (e.g. this script inside a psmux pane).
+function Test-RunningUnder([string]$Name) {
+    $procId = $PID
+    while ($procId) {
+        $proc = Get-CimInstance Win32_Process -Filter "ProcessId = $procId" -ErrorAction SilentlyContinue
+        if (-not $proc) { return $false }
+        if ([IO.Path]::GetFileNameWithoutExtension($proc.Name) -eq $Name) { return $true }
+        $procId = $proc.ParentProcessId
+    }
+    return $false
+}
+
+# $Process: for portable (zip) packages, the exe name winget would have to replace.
+# If it is running the upgrade can't overwrite it, so it is skipped with a warning,
+# unless -Kill is given: then it is stopped first, but only when an upgrade is actually
+# available and this script isn't itself running under it.
+function Install-WingetPackage([string]$Id, [string]$Process, [switch]$Kill) {
     if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
         throw "winget not found. Install 'App Installer' from the Microsoft Store, then re-run."
     }
 
     winget list --id $Id --exact --accept-source-agreements | Out-Null
     if ($LASTEXITCODE -eq 0) {
-        Write-Host "    $Id already installed"
+        # Already installed: upgrade so the configs (e.g. yazi plugins that pin a
+        # minimum version) don't run against a stale binary.
+        $running = if ($Process) { Get-Process -Name $Process -ErrorAction SilentlyContinue }
+        if ($running) {
+            $available = (winget upgrade --accept-source-agreements | Out-String) -match "\b$([regex]::Escape($Id))\b"
+            if (-not $available) {
+                Write-Host "    $Id already installed and up to date"
+                return
+            }
+            if (-not $Kill) {
+                Write-Host "    $Id upgrade available; $Process is running, skipping (close it and re-run to upgrade)" -ForegroundColor Yellow
+                return
+            }
+            if (Test-RunningUnder $Process) {
+                Write-Host "    $Id upgrade available, but this script is running inside $Process; skipping (re-run from outside it to upgrade)" -ForegroundColor Yellow
+                return
+            }
+            Write-Host "    $Id upgrade available; stopping $Process ..." -ForegroundColor Yellow
+            $running | Stop-Process -Force
+            $running | Wait-Process -Timeout 10 -ErrorAction SilentlyContinue
+        }
+        Write-Host "    $Id already installed, checking for upgrade ..."
+        winget upgrade --id $Id --exact --silent --accept-package-agreements --accept-source-agreements | Out-Host
+        # 0x8A15002B: APPINSTALLER_CLI_ERROR_UPDATE_NOT_APPLICABLE (already the latest version).
+        if ($LASTEXITCODE -ne 0 -and $LASTEXITCODE -ne -1978335189) {
+            throw "winget failed to upgrade $Id (exit code $LASTEXITCODE)"
+        }
         return
     }
 
@@ -137,14 +179,14 @@ Invoke-Step 'WezTerm' {
 Invoke-Step 'psmux' {
     # PowerShell 7 is psmux's recommended shell (it falls back to Windows PowerShell 5.1).
     Install-WingetPackage 'Microsoft.PowerShell'
-    Install-WingetPackage 'marlocarlo.psmux'
+    Install-WingetPackage 'marlocarlo.psmux' -Process 'psmux' -Kill
     # Used by the Prefix+g popup.
     Install-WingetPackage 'StephanDilly.gitui'
     Set-UserEnv 'PSMUX_CONFIG_FILE' (Join-Path $Root 'psmux\psmux.conf')
 }
 
 Invoke-Step 'Yazi' {
-    Install-WingetPackage 'sxyazi.yazi'
+    Install-WingetPackage 'sxyazi.yazi' -Process 'yazi'
     # Yazi needs file(1) for mime detection; on Windows it comes with Git for Windows.
     Install-WingetPackage 'Git.Git'
     # Used by keymap.toml: s (fd), S (ripgrep), z (fzf), Z (zoxide).
