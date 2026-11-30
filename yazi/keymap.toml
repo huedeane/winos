@@ -79,8 +79,8 @@ keymap = [
   { on = "s", run = "search --via=fd", desc = "Search files by name via fd" },
   { on = "S", run = "search --via=rg", desc = "Search files by content via ripgrep" },
   { on = "<C-s>", run = "escape --search", desc = "Cancel the ongoing search" },
-  # winos: fzf-file.sh is bash-only; use yazi's built-in fzf plugin instead
-  { on = "z", run = "plugin fzf", desc = "Jump to a file/directory via fzf" },
+  # winos: fzf-file is a PowerShell port of fzf-file.sh (fzf\scripts, on PATH via install.ps1)
+  { on = "z", run = "shell fzf-file --block", desc = "Jump to a file/directory via fzf" },
   { on = "Z", run = "plugin zoxide", desc = "Jump to a directory via zoxide" },
 
   # winos: tree-directory.sh (tree | wl-copy) -> PowerShell equivalent, copies relative paths

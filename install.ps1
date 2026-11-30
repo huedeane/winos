@@ -154,6 +154,12 @@ function Install-NerdFont([string]$Name) {
     }
 }
 
+# Reloads PATH from the registry so tools winget just installed are callable in this session.
+function Update-SessionPath {
+    $env:Path = ([Environment]::GetEnvironmentVariable('Path', 'Machine'),
+                 [Environment]::GetEnvironmentVariable('Path', 'User')) -join ';'
+}
+
 function Set-UserEnv([string]$Name, [string]$Value) {
     [Environment]::SetEnvironmentVariable($Name, $Value, 'User')
     Set-Item -Path "Env:$Name" -Value $Value
@@ -218,6 +224,19 @@ Invoke-Step 'Yazi' {
     Install-WingetPackage 'BurntSushi.ripgrep.MSVC'
     Install-WingetPackage 'junegunn.fzf'
     Install-WingetPackage 'ajeetdsouza.zoxide'
+    # Used by fzf-preview (yazi `z`): bat for text, chafa for images.
+    Install-WingetPackage 'sharkdp.bat'
+    Install-WingetPackage 'hpjansson.Chafa'
+    # Shared fzf style (port of nixos fzfrc); also picked up by fzf-lua in Neovim.
+    Set-UserEnv 'FZF_DEFAULT_OPTS_FILE' (Join-Path $Root 'fzf\fzfrc')
+    # fzf scripts (fzf-cheatsheet for psmux Prefix+?, fzf-file for yazi z), like ~/.local/bin on NixOS.
+    $fzfScripts = Join-Path $Root 'fzf\scripts'
+    $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+    if (($userPath -split ';') -notcontains $fzfScripts) {
+        [Environment]::SetEnvironmentVariable('Path', ($userPath.TrimEnd(';') + ';' + $fzfScripts), 'User')
+        Write-Host "    Added $fzfScripts to user PATH"
+    }
+    Update-SessionPath
 
     Set-UserEnv 'YAZI_CONFIG_HOME' (Join-Path $Root 'yazi')
     $fileExe = Join-Path $env:ProgramFiles 'Git\usr\bin\file.exe'
