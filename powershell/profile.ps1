@@ -137,12 +137,30 @@ $global:_winos = @{
     WindowsIcon  = [string][char]0xE62A  # nf-dev-windows (bash used Tux under kitty/tmux)
 }
 
+# Reads .git/HEAD directly instead of spawning git: process creation on Windows
+# costs ~85ms per prompt, this costs ~1ms. Handles worktrees/submodules
+# (.git as a "gitdir:" file) and detached HEAD (short SHA).
 function global:_winos_git_branch {
-    if (-not (Get-Command git -ErrorAction Ignore)) { return $null }
-    $branch = git branch --show-current 2>$null
-    if ($LASTEXITCODE -ne 0) { return $null }
-    if (-not $branch) { $branch = git rev-parse --short HEAD 2>$null }
-    return "$branch"
+    $dir = $PWD.ProviderPath
+    while ($dir) {
+        $dotgit = [IO.Path]::Combine($dir, '.git')
+        if ([IO.Directory]::Exists($dotgit)) { break }
+        if ([IO.File]::Exists($dotgit)) {
+            $line = [IO.File]::ReadAllText($dotgit).Trim()
+            if ($line -notmatch '^gitdir:\s*(.+)$') { return $null }
+            $dotgit = $Matches[1]
+            if (-not [IO.Path]::IsPathRooted($dotgit)) { $dotgit = [IO.Path]::Combine($dir, $dotgit) }
+            break
+        }
+        $dir = [IO.Path]::GetDirectoryName($dir)
+    }
+    if (-not $dir) { return $null }
+    $headFile = [IO.Path]::Combine($dotgit, 'HEAD')
+    if (-not [IO.File]::Exists($headFile)) { return $null }
+    $head = [IO.File]::ReadAllText($headFile).Trim()
+    if ($head -match '^ref: refs/heads/(.+)$') { return $Matches[1] }
+    if ($head.Length -ge 7) { return $head.Substring(0, 7) }
+    return $null
 }
 
 function global:prompt {
@@ -221,4 +239,11 @@ function global:prompt {
 # Two-line prompt: tell PSReadLine so it redraws correctly.
 if (Get-Module PSReadLine) {
     Set-PSReadLineOption -ExtraPromptLineCount 1
+}
+
+# ls colors: PS7's default directory style is a blue *background*, which is
+# unreadable with this theme. Use bold blue foreground (Catppuccin Frappe) instead.
+if ($PSVersionTable.PSVersion.Major -ge 7 -and $PSStyle) {
+    $e = [char]27
+    $PSStyle.FileInfo.Directory = "$e[1;38;2;140;170;238m"
 }

@@ -129,19 +129,13 @@ keymap = [
   { on = [",", "r"], run = "sort random --reverse=no", desc = "Sort randomly" },
 
   # Goto
-  { on = ["g", "h"], run = "cd ~", desc = "Home" },
-  { on = ["g", "c"], run = "cd config", desc = ".config" },
+  { on = ["g", "h"], run = "cd ~/.config/winos", desc = "winos config" },
   { on = ["g", "d"], run = "cd ~/Downloads", desc = "Downloads" },
   { on = ["g", "<Space>"], run = "cd --interactive", desc = "Jump interactively" },
   { on = ["g", "f"], run = "follow", desc = "Follow hovered symlink" },
-  { on = ["g", "N"], run = "cd ~/.config/nixos/", desc = "Nixos Config" },
-  { on = ["g", "H"], run = "cd ~/.config/nixos/home/configuration/", desc = "Nixos Home Config" },
-  { on = ["g", "V"], run = "cd ~/.config/nixos/home/configuration/terminal/nixcats/", desc = "NixCats" },
-  { on = ["g", "t"], run = "cd ~/.local/share/Trash", desc = "Trash" },
+  { on = ["g", "s"], run = "cd C:/inetpub/sites", desc = "Sites" },
+  { on = ["g", "t"], run = "cd C:/inetpub/SharedResources/sharedStyles/templates", desc = "Templates" },
   { on = ["g", "g"], run = "cd ~/Documents/Github/", desc = "Github" },
-  { on = ["g", "m"], run = "cd /run/media/$USER", desc = "External Drive Mount" },
-  { on = ["g", "m"], run = "cd /", desc = "Root" },
-  { on = ["g", "p"], run = "cd /run/user/1000/gvfs", desc = "Phone Mount" },
 
   # Tabs
   { on = "t", run = "tab_create --current", desc = "Create a new tab with CWD" },
