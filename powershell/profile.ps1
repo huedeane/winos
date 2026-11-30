@@ -43,24 +43,40 @@ function global:winos-rebuild {
 }
 
 function global:winos-edit {
-    param([ValidateSet('install', 'psmux', 'profile', 'yazi')][string]$Target = 'install')
+    param([ValidateSet('install', 'psmux', 'profile', 'yazi', 'nvim')][string]$Target = 'install')
 
     $files = @{
         install = 'install.ps1'
         psmux   = 'psmux\psmux.conf'
         profile = 'powershell\profile.ps1'
         yazi    = 'yazi\yazi.toml'
+        nvim    = 'nvim\init.lua'
     }
     $path = Join-Path $env:WINOS_CONFIG $files[$Target]
     if (-not (Test-Path $path)) {
         Write-Host "Error: path not found: $path"
         return
     }
+    _winos_edit $path
+}
 
+function global:_winos_edit([string]$Path) {
     $editor = if ($env:EDITOR) { $env:EDITOR }
               elseif (Get-Command nvim -ErrorAction Ignore) { 'nvim' }
               else { 'notepad' }
-    & $editor $path
+    & $editor $Path
+}
+
+# Edits the vim-dadbod-ui connections (outside the repo, so they can't be committed).
+# Creates the file from the repo template if it doesn't exist yet.
+function global:database-update {
+    $path = Join-Path $env:LOCALAPPDATA 'nvim-data\dbs.lua'
+    if (-not (Test-Path $path)) {
+        New-Item -ItemType Directory -Force (Split-Path $path) | Out-Null
+        Copy-Item (Join-Path $env:WINOS_CONFIG 'nvim\lua\config\dbs.example.lua') $path
+        Write-Host "Created $path from dbs.example.lua"
+    }
+    _winos_edit $path
 }
 
 # Overrides PowerShell's built-in `help`, like the bash version did.
@@ -73,12 +89,13 @@ function global:help {
     Write-Host ''
     Write-Host 'WinOS'
     Write-Host '  winos-rebuild --> re-run install.ps1'
-    Write-Host '  winos-edit [install|psmux|profile|yazi] --> edit winos config'
+    Write-Host '  winos-edit [install|psmux|profile|yazi|nvim] --> edit winos config'
     Write-Host ''
     Write-Host 'Aliases'
     Write-Host '  f --> yazi file manager'
     Write-Host '  g --> gitui'
     Write-Host '  profile-update --> reload PowerShell profile'
+    Write-Host '  database-update --> edit nvim database connections (nvim-data\dbs.lua)'
     Write-Host ''
     Write-Host '  help <command> --> Get-Help <command>'
     Write-Host ''

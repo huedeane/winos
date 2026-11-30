@@ -246,6 +246,95 @@ Invoke-Step 'Yazi' {
     Set-UserEnv 'YAZI_FILE_ONE' $fileExe
 }
 
+Invoke-Step 'Neovim' {
+    # Port of nixos/home/configuration/terminal/nixcats. nixCats' plugin list is in
+    # nvim\lua\config\pack.lua (vim.pack, needs Neovim 0.12+); this step provides
+    # what nixcats.nix put in lspsAndRuntimeDeps.
+    Install-WingetPackage 'Neovim.Neovim' -Process 'nvim'
+    # nvim-treesitter (main) builds parsers with tree-sitter-cli and a C compiler.
+    Install-WingetPackage 'tree-sitter.tree-sitter-cli'
+    Update-SessionPath
+    if (-not (Get-Command gcc, cl -ErrorAction SilentlyContinue)) {
+        Install-WingetPackage 'BrechtSanders.WinLibs.POSIX.UCRT'
+    }
+    if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
+        Install-WingetPackage 'OpenJS.NodeJS.LTS'
+    }
+    # roslyn-language-server needs .NET 10+.
+    $hasNet10 = (Get-Command dotnet -ErrorAction SilentlyContinue) -and
+                (@(dotnet --list-sdks) -match '^(1\d|[2-9]\d)\.').Count -gt 0
+    if (-not $hasNet10) { Install-WingetPackage 'Microsoft.DotNet.SDK.10' }
+
+    # Language servers / formatters with Windows builds on winget.
+    Install-WingetPackage 'LuaLS.lua-language-server'
+    Install-WingetPackage 'JohnnyMorganz.StyLua'
+    Install-WingetPackage 'tamasfe.taplo'
+    Update-SessionPath
+
+    # The rest come from npm. Only missing packages are installed.
+    $npmPackages = @(
+        # ts_ls. TypeScript 7 is the native (Go) port with no tsserver.js, which
+        # typescript-language-server needs; stay on 6.x.
+        'typescript@6', 'typescript-language-server',
+        '@olrtg/emmet-language-server',               # emmet_language_server
+        'vscode-langservers-extracted',               # html, cssls, jsonls, eslint
+        'yaml-language-server',                       # yamlls
+        '@fsouza/prettierd',                          # conform
+        'sass'                                        # autocmds.lua: compile .scss on save
+    )
+    $missing = @($npmPackages | Where-Object { npm ls -g --depth 0 $_ *> $null; $LASTEXITCODE -ne 0 })
+    if ($missing.Count -gt 0) {
+        Write-Host "    npm install -g $($missing -join ' ')"
+        npm install -g @missing | Out-Host
+        if ($LASTEXITCODE -ne 0) { throw "npm install failed (exit code $LASTEXITCODE)" }
+    } else {
+        Write-Host '    npm language servers already installed'
+    }
+
+    # C# (roslyn.nvim). dotnet tools land in %USERPROFILE%\.dotnet\tools, already on PATH.
+    $verb = if ((dotnet tool list -g | Out-String) -match 'roslyn-language-server') { 'update' } else { 'install' }
+    Write-Host "    dotnet tool $verb roslyn-language-server"
+    dotnet tool $verb -g roslyn-language-server --prerelease | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw "dotnet tool $verb roslyn-language-server failed (exit code $LASTEXITCODE)" }
+
+    # Neovim reads %LOCALAPPDATA%\nvim; junction it to this repo (no admin needed).
+    $nvimTarget = Join-Path $Root 'nvim'
+    $nvimLink   = Join-Path $env:LOCALAPPDATA 'nvim'
+    $existing   = Get-Item $nvimLink -Force -ErrorAction SilentlyContinue
+    if ($existing -and $existing.LinkType -eq 'Junction' -and "$($existing.Target)" -eq $nvimTarget) {
+        Write-Host "    $nvimLink already -> $nvimTarget"
+    } else {
+        if ($existing) {
+            if ($existing.LinkType -or -not (Get-ChildItem $nvimLink -Force)) {
+                # Another link, or an empty dir: nothing to keep.
+                $existing.Delete()
+            } else {
+                $backup = "$nvimLink.bak-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
+                Move-Item $nvimLink $backup
+                Write-Host "    Existing config moved to $backup" -ForegroundColor Yellow
+            }
+        }
+        New-Item -ItemType Junction -Path $nvimLink -Target $nvimTarget | Out-Null
+        Write-Host "    $nvimLink -> $nvimTarget"
+    }
+
+    # vim-dadbod-ui connections live outside the repo (nvim-data\dbs.lua) so they can't be
+    # committed. Create it from the template once; never overwrite it. Edit with `database-update`.
+    $dbsFile = Join-Path $env:LOCALAPPDATA 'nvim-data\dbs.lua'
+    if (Test-Path $dbsFile) {
+        Write-Host "    $dbsFile already exists"
+    } else {
+        New-Item -ItemType Directory -Force (Split-Path $dbsFile) | Out-Null
+        Copy-Item (Join-Path $Root 'nvim\lua\config\dbs.example.lua') $dbsFile
+        Write-Host "    Created $dbsFile from dbs.example.lua (edit it with database-update)"
+    }
+
+    # First headless start installs the plugins (versions pinned in nvim\nvim-pack-lock.json).
+    Write-Host '    Installing Neovim plugins ...'
+    nvim --headless '+qa' 2>&1 | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw "nvim plugin install failed (exit code $LASTEXITCODE)" }
+}
+
 Invoke-Step 'PowerShell profile' {
     # Windows PowerShell 5.1 blocks all scripts (including $PROFILE) by default.
     # RemoteSigned for the current user lets local scripts run; no admin needed.
