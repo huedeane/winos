@@ -185,6 +185,17 @@ Invoke-Step 'psmux' {
     Install-WingetPackage 'marlocarlo.psmux' -Process 'psmux' -Kill
     # Used by the Prefix+g popup.
     Install-WingetPackage 'StephanDilly.gitui'
+    # gitui reads %APPDATA%\gitui (theme.ron); junction it to this repo.
+    $gituiLink = Join-Path $env:APPDATA 'gitui'
+    $gituiItem = Get-Item $gituiLink -Force -ErrorAction SilentlyContinue
+    if ($gituiItem -and -not $gituiItem.LinkType -and -not (Get-ChildItem $gituiLink -Force)) {
+        $gituiItem.Delete()   # empty folder gitui made on first run
+        $gituiItem = $null
+    }
+    if (-not $gituiItem) {
+        New-Item -ItemType Junction -Path $gituiLink -Target (Join-Path $Root 'gitui') | Out-Null
+        Write-Host "    $gituiLink -> $(Join-Path $Root 'gitui')"
+    }
     Set-UserEnv 'PSMUX_CONFIG_FILE' (Join-Path $Root 'psmux\psmux.conf')
 }
 
