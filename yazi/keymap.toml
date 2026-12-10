@@ -129,7 +129,8 @@ keymap = [
   { on = [",", "r"], run = "sort random --reverse=no", desc = "Sort randomly" },
 
   # Goto
-  { on = ["g", "h"], run = "cd ~/.config/winos", desc = "winos config" },
+  { on = ["g", "h"], run = "cd ~/Desktop", desc = "Desktop" },
+  { on = ["g", "c"], run = "cd ~/.config/winos", desc = "winos config" },
   { on = ["g", "d"], run = "cd ~/Downloads", desc = "Downloads" },
   { on = ["g", "<Space>"], run = "cd --interactive", desc = "Jump interactively" },
   { on = ["g", "f"], run = "follow", desc = "Follow hovered symlink" },
