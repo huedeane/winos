@@ -7,6 +7,25 @@ return {
     local C = require("catppuccin.palettes").get_palette("frappe")
     local opts = require("catppuccin").options
     local transparent_bg = opts.transparent_background and "NONE" or C.mantle
+
+    -- Centred winbar title per window (shared by active and inactive winbars).
+    local function window_title()
+      local ft = vim.bo.filetype
+      local bufname = vim.api.nvim_buf_get_name(0)
+      local title = "Editor"
+      if ft == "dbui" then
+        title = "Database"
+      elseif ft == "dbout" then
+        return require("config.dbout_grid").winbar("Results") -- title + clickable h-scrollbar
+      elseif bufname:match("neo%-tree filesystem") then
+        title = "File System"
+      elseif bufname:match("neo%-tree buffers") then
+        title = "Buffers"
+      elseif bufname:match("^term://") then
+        title = "Terminal"
+      end
+      return "%=" .. title .. "%="
+    end
     require('lualine').setup({
       options = {
         icons_enabled = true,
@@ -92,21 +111,7 @@ return {
       winbar = {
         lualine_a = {},
         lualine_b = {},
-        lualine_c = {
-          {
-            function()
-              local bufname = vim.api.nvim_buf_get_name(0)
-              if bufname:match("neo%-tree filesystem") then
-                return "%=File System%="
-              elseif bufname:match("neo%-tree buffers") then
-                return "%=Buffers%="
-              elseif bufname:match("^term://") then
-                return "%=Terminal%="
-              end
-              return "%=Editor%="
-            end
-          },
-        },
+        lualine_c = { { window_title } },
         lualine_x = {},
         lualine_y = {},
         lualine_z = {},
@@ -114,21 +119,7 @@ return {
       inactive_winbar = {
         lualine_a = {},
         lualine_b = {},
-        lualine_c = {
-          {
-            function()
-              local bufname = vim.api.nvim_buf_get_name(0)
-              if bufname:match("neo%-tree filesystem") then
-                return "%=File System%="
-              elseif bufname:match("neo%-tree buffers") then
-                return "%=Buffers%="
-              elseif bufname:match("^term://") then
-                return "%=Terminal%="
-              end
-              return "%=Editor%="
-            end
-          },
-        },
+        lualine_c = { { window_title } },
         lualine_x = {},
         lualine_y = {},
         lualine_z = {},
