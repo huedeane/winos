@@ -227,3 +227,9 @@ sort_by = "none"
 sort_sensitive = false
 sort_reverse = false
 sort_translit = false
+
+[plugin]
+# Archive contents in the preview pane (ouch.yazi; needs ouch on PATH), J / K scroll it
+prepend_previewers = [
+  { mime = "application/{*zip,tar,bzip2,7z*,rar,xz,zstd,java-archive}", run = "ouch" },
+]

@@ -61,6 +61,81 @@ function Test-RunningUnder([string]$Name) {
     return $false
 }
 
+# Percent of $Id's zip that winget has extracted so far, or $null when it isn't extracting.
+# $Totals caches the archive's file count between calls.
+function Get-ExtractPercent([string]$Id, [datetime]$Since, [hashtable]$Totals) {
+    try {
+        $dir = Get-ChildItem (Join-Path $env:TEMP 'WinGet') -Directory -Filter "$Id.*" -ErrorAction Stop |
+            Where-Object { $_.LastWriteTime -ge $Since } | Sort-Object LastWriteTime | Select-Object -Last 1
+        if (-not $dir) { return }
+        $out = Join-Path $dir.FullName 'extracted'
+        $zip = Get-ChildItem $dir.FullName -File -Filter *.zip | Select-Object -First 1
+        if (-not $zip -or -not (Test-Path $out)) { return }
+        if (-not $Totals[$zip.FullName]) {
+            Add-Type -AssemblyName System.IO.Compression
+            $stream = [IO.File]::Open($zip.FullName, 'Open', 'Read', 'ReadWrite, Delete')
+            try {
+                $archive = New-Object IO.Compression.ZipArchive $stream
+                $Totals[$zip.FullName] = @($archive.Entries | Where-Object { $_.Name }).Count
+            } finally { $stream.Dispose() }
+        }
+        $done = [IO.Directory]::GetFiles($out, '*', 'AllDirectories').Length
+        return [int][Math]::Min(100, 100 * $done / $Totals[$zip.FullName])
+    } catch { return }   # files move around while winget works; just skip this update
+}
+
+# Runs winget with a progress bar and returns its exit code. winget hides its own progress when
+# its output is redirected, which is needed to get that output into the transcript log.
+# The bar shows the time since $Since (default: now), so one package's checks and install share a clock.
+# With -Output, winget's lines go into that list instead of the console and $Status stays fixed.
+function Invoke-Winget([string]$Id, [string[]]$Arguments, [string]$Status = 'Starting', [datetime]$Since = (Get-Date),
+                       [Collections.Generic.List[string]]$Output) {
+    $ProgressPreference = 'Continue'   # this function only; the script turns it off
+    $outFile = Join-Path $env:TEMP "winos-winget-$([guid]::NewGuid()).log"
+    $start   = Get-Date
+    $totals  = @{}
+    $status  = $Status
+    $quiet   = $PSBoundParameters.ContainsKey('Output')
+    $buffer  = ''
+    $reader  = $null
+    # PS 5.1 draws the bar DarkCyan/Yellow (a pale teal block in most themes); use the theme's own colours.
+    $pd = $Host.PrivateData
+    $oldColors = $null
+    if ($pd -and $pd.PSObject.Properties['ProgressBackgroundColor']) {
+        $oldColors = $pd.ProgressBackgroundColor, $pd.ProgressForegroundColor
+        $pd.ProgressBackgroundColor = 'Black'
+        $pd.ProgressForegroundColor = 'Gray'
+    }
+    try {
+        $proc = Start-Process winget -ArgumentList $Arguments -NoNewWindow -PassThru -RedirectStandardOutput $outFile
+        $null = $proc.Handle   # without this, ExitCode is empty on PS 5.1
+        $reader = New-Object IO.StreamReader ([IO.File]::Open($outFile, 'Open', 'Read', 'ReadWrite, Delete')), ([Text.Encoding]::UTF8)
+        $exited = $false
+        do {
+            if (-not $exited) {   # drawn before each wait, so the bar shows up at once
+                $bar = @{ Activity = $Id; Status = "$status  ($([int]((Get-Date) - $Since).TotalSeconds)s)" }
+                $percent = Get-ExtractPercent $Id $start $totals
+                if ($null -ne $percent) { $bar.PercentComplete = $percent; $bar.Status = "$percent%  $($bar.Status)" }
+                Write-Progress @bar
+            }
+            $exited = $proc.WaitForExit(1000)
+            $buffer += $reader.ReadToEnd()
+            if ($exited) { $buffer += "`n" }
+            $lines  = $buffer -split "\r?\n"
+            $buffer = $lines[-1]
+            foreach ($line in $lines[0..($lines.Count - 2)]) {
+                if (-not ($lines.Count -gt 1 -and $line.Trim())) { continue }
+                if ($quiet) { $Output.Add($line) } else { Write-Host $line; $status = $line.Trim() }
+            }
+        } until ($exited)
+        return $proc.ExitCode
+    } finally {
+        Write-Progress -Activity $Id -Completed
+        if ($oldColors) { $pd.ProgressBackgroundColor, $pd.ProgressForegroundColor = $oldColors }
+        if ($reader) { $reader.Dispose() }
+        Remove-Item $outFile -Force -ErrorAction SilentlyContinue
+    }
+}
 # $Process: for portable (zip) packages, the exe name winget would have to replace.
 # If it is running the upgrade can't overwrite it, so it is skipped with a warning,
 # unless -Kill is given: then it is stopped first, but only when an upgrade is actually
@@ -70,13 +145,16 @@ function Install-WingetPackage([string]$Id, [string]$Process, [switch]$Kill) {
         throw "winget not found. Install 'App Installer' from the Microsoft Store, then re-run."
     }
 
-    winget list --id $Id --exact --accept-source-agreements | Out-Null
-    if ($LASTEXITCODE -eq 0) {
+    $since = Get-Date
+    $code = Invoke-Winget $Id (-split "list --id $Id --exact --accept-source-agreements") -Status 'Checking installed version' -Since $since -Output ([Collections.Generic.List[string]]::new())
+    if ($code -eq 0) {
         # Already installed: upgrade so the configs (e.g. yazi plugins that pin a
         # minimum version) don't run against a stale binary.
         $running = if ($Process) { Get-Process -Name $Process -ErrorAction SilentlyContinue }
         if ($running) {
-            $available = (winget upgrade --accept-source-agreements | Out-String) -match "\b$([regex]::Escape($Id))\b"
+            $upgrades = [Collections.Generic.List[string]]::new()
+            $null = Invoke-Winget $Id (-split 'upgrade --accept-source-agreements') -Status 'Checking for upgrades' -Since $since -Output $upgrades
+            $available = ($upgrades -join "`n") -match "\b$([regex]::Escape($Id))\b"
             if (-not $available) {
                 Write-Host "    $Id already installed and up to date"
                 return
@@ -94,19 +172,18 @@ function Install-WingetPackage([string]$Id, [string]$Process, [switch]$Kill) {
             $running | Wait-Process -Timeout 10 -ErrorAction SilentlyContinue
         }
         Write-Host "    $Id already installed, checking for upgrade ..."
-        winget upgrade --id $Id --exact --silent --accept-package-agreements --accept-source-agreements | Out-Host
+        $code = Invoke-Winget $Id (-split "upgrade --id $Id --exact --silent --accept-package-agreements --accept-source-agreements") -Since $since
         # 0x8A15002B: APPINSTALLER_CLI_ERROR_UPDATE_NOT_APPLICABLE (already the latest version).
-        if ($LASTEXITCODE -ne 0 -and $LASTEXITCODE -ne -1978335189) {
-            throw "winget failed to upgrade $Id (exit code $LASTEXITCODE)"
+        if ($code -ne 0 -and $code -ne -1978335189) {
+            throw "winget failed to upgrade $Id (exit code $code)"
         }
         return
     }
 
     Write-Host "    Installing $Id ..."
-    # Piped through Out-Host so winget's output lands in the transcript log.
-    winget install --id $Id --exact --silent --accept-package-agreements --accept-source-agreements | Out-Host
-    if ($LASTEXITCODE -ne 0) {
-        throw "winget failed to install $Id (exit code $LASTEXITCODE)"
+    $code = Invoke-Winget $Id (-split "install --id $Id --exact --silent --accept-package-agreements --accept-source-agreements") -Since $since
+    if ($code -ne 0) {
+        throw "winget failed to install $Id (exit code $code)"
     }
     Write-Host "    Installed $Id"
 }
@@ -154,10 +231,55 @@ function Install-NerdFont([string]$Name) {
     }
 }
 
+# ouch (archive tool for yazi's ouch.yazi plugin) isn't on winget, so install the
+# GitHub release build into %LOCALAPPDATA%\Programs\ouch; reinstalled only when a newer release is out.
+function Install-Ouch {
+    $dir = Join-Path $env:LOCALAPPDATA 'Programs\ouch'
+    $exe = Join-Path $dir 'ouch.exe'
+    $latest = (Invoke-RestMethod 'https://api.github.com/repos/ouch-org/ouch/releases/latest' -UseBasicParsing).tag_name
+    if (Test-Path $exe) {
+        $current = ((& $exe --version) -split ' ')[-1]
+        if ($current -eq $latest) {
+            Write-Host "    ouch $current already installed"
+            Add-UserPath $dir
+            return
+        }
+    }
+
+    $arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'aarch64' } else { 'x86_64' }
+    $name = "ouch-$arch-pc-windows-msvc"
+    $url = "https://github.com/ouch-org/ouch/releases/download/$latest/$name.zip"
+    $tmp = Join-Path $env:TEMP "winos-ouch-$([guid]::NewGuid())"
+    New-Item -ItemType Directory -Force $tmp | Out-Null
+    try {
+        Write-Host "    Downloading $url"
+        $zip = Join-Path $tmp "$name.zip"
+        Invoke-WebRequest -Uri $url -OutFile $zip -UseBasicParsing
+        Expand-Archive -Path $zip -DestinationPath $tmp -Force
+        New-Item -ItemType Directory -Force $dir | Out-Null
+        Copy-Item (Join-Path $tmp "$name\ouch.exe") $exe -Force
+        Write-Host "    Installed ouch $latest to $dir"
+    }
+    finally {
+        Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    Add-UserPath $dir
+}
+
 # Reloads PATH from the registry so tools winget just installed are callable in this session.
 function Update-SessionPath {
     $env:Path = ([Environment]::GetEnvironmentVariable('Path', 'Machine'),
                  [Environment]::GetEnvironmentVariable('Path', 'User')) -join ';'
+}
+
+# Appends $Dir to the user PATH (once), like ~/.local/bin on NixOS.
+function Add-UserPath([string]$Dir) {
+    $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+    if (($userPath -split ';') -notcontains $Dir) {
+        [Environment]::SetEnvironmentVariable('Path', ($userPath.TrimEnd(';') + ';' + $Dir), 'User')
+        Write-Host "    Added $Dir to user PATH"
+    }
+    Update-SessionPath
 }
 
 function Set-UserEnv([string]$Name, [string]$Value) {
@@ -185,8 +307,8 @@ Invoke-Step 'psmux' {
         Install-WingetPackage 'Microsoft.PowerShell'
     } else {
         Write-Host '    Installing Microsoft.PowerShell (MSI) ...'
-        winget install --id Microsoft.PowerShell --exact --installer-type wix --force --silent --accept-package-agreements --accept-source-agreements | Out-Host
-        if ($LASTEXITCODE -ne 0) { throw "winget failed to install Microsoft.PowerShell MSI (exit code $LASTEXITCODE)" }
+        $code = Invoke-Winget 'Microsoft.PowerShell' (-split 'install --id Microsoft.PowerShell --exact --installer-type wix --force --silent --accept-package-agreements --accept-source-agreements')
+        if ($code -ne 0) { throw "winget failed to install Microsoft.PowerShell MSI (exit code $code)" }
     }
     Install-WingetPackage 'marlocarlo.psmux' -Process 'psmux' -Kill
     # Used by the Prefix+g popup.
@@ -203,9 +325,15 @@ Invoke-Step 'psmux' {
         Write-Host "    $gituiLink -> $(Join-Path $Root 'gitui')"
     }
     Set-UserEnv 'PSMUX_CONFIG_FILE' (Join-Path $Root 'psmux\psmux.conf')
+    # psmux-prompt (rename / move / confirm popups) and psmux-scrollback (v in scroll mode).
+    Add-UserPath (Join-Path $Root 'psmux\scripts')
 }
 
 Invoke-Step 'Windows Terminal' {
+    # Not included with Windows 10. An upgrade is skipped while it's running, since this
+    # script may be running inside it.
+    Install-WingetPackage 'Microsoft.WindowsTerminal' -Process 'WindowsTerminal'
+
     # Adds the PowerShell 7 profile (MSI pwsh, set as default) and the Catppuccin Frappe
     # scheme/theme from windows-terminal\settings.json; the rest of the settings are kept.
     $pwsh = Join-Path $env:ProgramFiles 'PowerShell\7\pwsh.exe'
@@ -229,14 +357,10 @@ Invoke-Step 'Yazi' {
     Install-WingetPackage 'hpjansson.Chafa'
     # Shared fzf style (port of nixos fzfrc); also picked up by fzf-lua in Neovim.
     Set-UserEnv 'FZF_DEFAULT_OPTS_FILE' (Join-Path $Root 'fzf\fzfrc')
-    # fzf scripts (fzf-cheatsheet for psmux Prefix+?, fzf-file for yazi z), like ~/.local/bin on NixOS.
-    $fzfScripts = Join-Path $Root 'fzf\scripts'
-    $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
-    if (($userPath -split ';') -notcontains $fzfScripts) {
-        [Environment]::SetEnvironmentVariable('Path', ($userPath.TrimEnd(';') + ';' + $fzfScripts), 'User')
-        Write-Host "    Added $fzfScripts to user PATH"
-    }
-    Update-SessionPath
+    # fzf scripts (fzf-cheatsheet for psmux Prefix+?, fzf-file for yazi z).
+    Add-UserPath (Join-Path $Root 'fzf\scripts')
+    # Used by the ouch.yazi plugin: C compresses, archive previews.
+    Install-Ouch
 
     Set-UserEnv 'YAZI_CONFIG_HOME' (Join-Path $Root 'yazi')
     $fileExe = Join-Path $env:ProgramFiles 'Git\usr\bin\file.exe'
@@ -331,8 +455,12 @@ Invoke-Step 'Neovim' {
 
     # First headless start installs the plugins (versions pinned in nvim\nvim-pack-lock.json).
     Write-Host '    Installing Neovim plugins ...'
-    nvim --headless '+qa' 2>&1 | Out-Host
-    if ($LASTEXITCODE -ne 0) { throw "nvim plugin install failed (exit code $LASTEXITCODE)" }
+    # nvim prints progress to stderr, which PS 5.1 turns into a fatal error under 'Stop'.
+    $ErrorActionPreference = 'Continue'   # this step only
+    nvim --headless '+qa' 2>&1 | ForEach-Object { "$_" } | Out-Host
+    $nvimExit = $LASTEXITCODE
+    $ErrorActionPreference = 'Stop'
+    if ($nvimExit -ne 0) { throw "nvim plugin install failed (exit code $nvimExit)" }
 }
 
 Invoke-Step 'PowerShell profile' {
@@ -365,6 +493,17 @@ Invoke-Step 'PowerShell profile' {
         (Join-Path $docs 'WindowsPowerShell\Microsoft.PowerShell_profile.ps1'),
         (Join-Path $docs 'PowerShell\Microsoft.PowerShell_profile.ps1')
     )) {
+        # Drop stubs left by a previous repo location: they error on every shell start.
+        if (Test-Path $profilePath) {
+            $lines = @(Get-Content $profilePath -Encoding UTF8)
+            $kept  = @($lines | Where-Object {
+                -not ($_ -match '^\s*\. "(.+\\winos\\powershell\\profile\.ps1)"\s*$' -and -not (Test-Path -LiteralPath $Matches[1]))
+            })
+            if ($kept.Count -lt $lines.Count) {
+                Set-Content -Path $profilePath -Value $kept -Encoding UTF8
+                Write-Host "    Removed stale winos line from $profilePath"
+            }
+        }
         if ((Test-Path $profilePath) -and (Select-String -Path $profilePath -SimpleMatch $stub -Quiet)) {
             Write-Host "    $profilePath already loads winos"
             continue
@@ -392,4 +531,14 @@ if ($failed.Count -gt 0) {
 Write-Host "    $LogFile"
 
 Stop-Transcript | Out-Null
+
+# Not started from a shell (double-click, "Run with PowerShell", a Terminal profile): the window
+# would close as soon as the script ends, so wait. Started from a shell, the output stays anyway.
+$parentId = (Get-CimInstance Win32_Process -Filter "ProcessId = $PID" -ErrorAction SilentlyContinue).ParentProcessId
+$parent   = if ($parentId) { Get-CimInstance Win32_Process -Filter "ProcessId = $parentId" -ErrorAction SilentlyContinue }
+$shells   = 'powershell', 'pwsh', 'cmd', 'bash', 'sh', 'zsh', 'nu', 'wsl', 'psmux'
+if (-not $parent -or [IO.Path]::GetFileNameWithoutExtension($parent.Name) -notin $shells) {
+    Read-Host 'Press Enter to close' | Out-Null
+}
+
 if ($failed.Count -gt 0) { exit 1 }

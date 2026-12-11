@@ -8,6 +8,11 @@ use = "XYenon/clipboard"
 rev = "4b4b6c5"
 hash = "cdcc9c84c9757d585af78c87b012f38b"
 
+[[plugin.deps]]
+use = "ndtoan96/ouch"
+rev = "596b666"
+hash = "c2f4f4aca257dcceafa9e3b828dbf1c9"
+
 [[flavor.deps]]
 use = "yazi-rs/flavors:catppuccin-frappe"
 rev = "0f9204b"

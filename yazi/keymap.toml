@@ -383,3 +383,9 @@ run = ["yank", 'plugin clipboard -- --action=copy']
 [[mgr.prepend_keymap]]
 on = "<C-p>"
 run = ['plugin clipboard -- --action=paste']
+
+# Compress the hovered/selected files with ouch (ouch.yazi); the extension of the name you type picks the format, zip by default
+[[mgr.prepend_keymap]]
+on = "C"
+run = "plugin ouch"
+desc = "Compress with ouch"
