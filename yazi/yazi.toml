@@ -233,3 +233,14 @@ sort_translit = false
 prepend_previewers = [
   { mime = "application/{*zip,tar,bzip2,7z*,rar,xz,zstd,java-archive}", run = "ouch" },
 ]
+# Network shares (UNC paths and the Z: share mapping) get their file types from the extension and no
+# thumbnails ahead of time; reading every file there makes browsing crawl. Yazi matches a pattern that
+# contains "/" against the path with "\" turned into "/", so //*/** is any \\server\share path.
+prepend_fetchers = [
+  { url = "//*/**", run = "mime-ext", prio = "high", group = "mime" },
+  { url = "Z:/**", run = "mime-ext", prio = "high", group = "mime" },
+]
+prepend_preloaders = [
+  { url = "//*/**", run = "mime-ext" },
+  { url = "Z:/**", run = "mime-ext" },
+]
