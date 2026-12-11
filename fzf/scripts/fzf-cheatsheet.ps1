@@ -1,8 +1,11 @@
 # Port of nixos/home/configuration/terminal/fzf/scripts/fzf-cheatsheet.sh.
 # Usage: fzf-cheatsheet [group]   e.g. fzf-cheatsheet tmux
+#        fzf-cheatsheet -Pane      keys of the program running in the active psmux pane (psmux leader + ~)
 # Lists keybinds from ..\data\keybinds\*.json in fzf. Ctrl-e opens the entry in nvim.
 param(
     [string]$Filter = '',
+    # Group = the active psmux pane's program (nixos used detect-foreground.sh on the pane tty).
+    [switch]$Pane,
     # Internal: used by the ctrl-e binding to open a file at the matching line.
     [string]$EditFile,
     [string]$EditMatch
@@ -21,6 +24,12 @@ $utf8 = [Text.UTF8Encoding]::new($false)
 $OutputEncoding = $utf8
 [Console]::OutputEncoding = $utf8
 [Console]::InputEncoding = $utf8
+
+if ($Pane) {
+    # A popup isn't a pane, so this is still the pane the popup was opened over.
+    $cmd = & psmux display-message -p '#{pane_current_command}' | Select-Object -First 1
+    $Filter = ([string]$cmd).Trim().ToLower() -replace '\.exe$', ''
+}
 
 $cheatDir = Join-Path $PSScriptRoot '..\data\keybinds' | Resolve-Path | Select-Object -ExpandProperty Path
 
