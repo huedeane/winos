@@ -80,3 +80,19 @@ require("full-border"):setup({
   set = "rounded",
 })
 require("column-header"):setup()
+
+-- Double-click opens a file or enters a folder; a single click still just hovers it, right-click still opens
+local last_click = { url = nil, at = 0 }
+local entity_click = Entity.click
+function Entity:click(event, up)
+  entity_click(self, event, up)
+  if up or not event.is_left then return end
+  local url, now = tostring(self._file.url), ya.time()
+  if last_click.url == url and now - last_click.at < 0.4 then
+    last_click.url = nil
+    -- open on a folder would hand it to the editor, so folders are entered instead
+    ya.emit(self._file.cha.is_dir and "enter" or "open", {})
+  else
+    last_click = { url = url, at = now }
+  end
+end
